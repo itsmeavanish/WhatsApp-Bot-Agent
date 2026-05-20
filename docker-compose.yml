@@ -1,0 +1,90 @@
+# Avotangi WhatsApp Bot - Production-style local setup
+# Do not hardcode credentials. Use .env file (not committed) or export before run.
+
+services:
+  postgres:
+    image: ankane/pgvector:latest
+    container_name: avotangi-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-n8n}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-n8n_secret_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-avotangi_bot}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
+    ports:
+      - "5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-n8n} -d ${POSTGRES_DB:-avotangi_bot}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: avotangi-ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama --version >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  n8n:
+    image: n8nio/n8n:latest
+    container_name: avotangi-n8n
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_healthy
+    environment:
+      N8N_HOST: ${N8N_HOST:-localhost}
+      N8N_PORT: 5678
+      N8N_PROTOCOL: http
+      WEBHOOK_URL: ${WEBHOOK_URL:-https://REPLACE_WITH_CLOUDFLARE_TUNNEL_URL}
+      N8N_BASIC_AUTH_ACTIVE: "true"
+      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER:-admin}
+      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD:-changeme}
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: 5432
+      DB_POSTGRESDB_DATABASE: ${POSTGRES_DB:-avotangi_bot}
+      DB_POSTGRESDB_USER: ${POSTGRES_USER:-n8n}
+      DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD:-n8n_secret_change_me}
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-random_32_char_encryption_key_here}
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "false"
+      GENERIC_TIMEZONE: ${TZ:-UTC}
+      # Inject via .env only (do not commit secrets)
+      META_WHATSAPP_TOKEN: ${META_WHATSAPP_TOKEN:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+      SHOPIFY_STORE_NAME: ${SHOPIFY_STORE_NAME:-}
+      SHOPIFY_STOREFRONT_TOKEN: ${SHOPIFY_STOREFRONT_TOKEN:-}
+      # Local embeddings (Ollama)
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://ollama:11434}
+      OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
+      # Groq (chat)
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./scripts:/home/node/scripts:ro
+    ports:
+      - "5678:5678"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:5678/healthz"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+volumes:
+  postgres_data:
+  n8n_data:
+  ollama_data:

@@ -1,0 +1,106 @@
+# Shopify Storefront API GraphQL Query
+# Filters products by type "shoes" and availability
+# Retrieves wellness_features metafield for orthopedic benefits
+
+query GetAvailableShoes($productIds: [ID!]) {
+  products(first: 10, query: "product_type:shoes AND available_for_sale:true") {
+    edges {
+      node {
+        id
+        title
+        description
+        handle
+        availableForSale
+        priceRange {
+          minVariantPrice {
+            amount
+            currencyCode
+          }
+        }
+        images(first: 3) {
+          edges {
+            node {
+              url
+              altText
+            }
+          }
+        }
+        variants(first: 5) {
+          edges {
+            node {
+              id
+              title
+              availableForSale
+              price {
+                amount
+                currencyCode
+              }
+            }
+          }
+        }
+        metafields(identifiers: [
+          {namespace: "custom", key: "wellness_features"}
+        ]) {
+          edges {
+            node {
+              key
+              value
+              type
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+# Alternative query for specific product IDs
+query GetProductsByIds($productIds: [ID!]!) {
+  nodes(ids: $productIds) {
+    ... on Product {
+      id
+      title
+      description
+      handle
+      availableForSale
+      priceRange {
+        minVariantPrice {
+          amount
+          currencyCode
+        }
+      }
+      images(first: 3) {
+        edges {
+          node {
+            url
+            altText
+          }
+        }
+      }
+      variants(first: 5) {
+        edges {
+          node {
+            id
+            title
+            availableForSale
+            price {
+              amount
+              currencyCode
+            }
+          }
+        }
+      }
+      metafields(identifiers: [
+        {namespace: "custom", key: "wellness_features"}
+      ]) {
+        edges {
+          node {
+            key
+            value
+            type
+          }
+        }
+      }
+    }
+  }
+}

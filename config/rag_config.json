@@ -1,0 +1,45 @@
+{
+  "embedding": {
+    "model": "nomic-embed-text",
+    "provider": "ollama",
+    "dimensions": 768,
+    "batch_size": 100
+  },
+  "vector_store": {
+    "type": "postgresql",
+    "extension": "pgvector",
+    "table_name": "catalog_chunks",
+    "similarity_metric": "cosine",
+    "index_type": "ivfflat",
+    "index_params": {
+      "lists": 100
+    }
+  },
+  "search": {
+    "top_k": 5,
+    "similarity_threshold": 0.7,
+    "include_metadata": true
+  },
+  "prompt": {
+    "system": "You are an expert consultant for Avotangi. If a user asks for something outside of footwear or styling, gracefully steer them back to our European craftsmanship.",
+    "user_template": "Based on the user's outfit description: {user_query}\n\nRecommended products:\n{product_list}\n\nCreate a personalized recommendation that highlights the orthopedic benefits and European craftsmanship."
+  },
+  "catalog": {
+    "metadata_fields": [
+      "product_id",
+      "product_name",
+      "product_type",
+      "price",
+      "available",
+      "wellness_features",
+      "color",
+      "size",
+      "material"
+    ],
+    "embedding_fields": [
+      "product_name",
+      "description",
+      "wellness_features"
+    ]
+  }
+}

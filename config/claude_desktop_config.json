@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "n8n-api": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-n8n"
+      ],
+      "env": {
+        "N8N_API_URL": "https://your-n8n-instance.com/api/v1",
+        "X-N8N-API-KEY": "your-secure-api-key-here",
+        "N8N_WORKFLOW_ID": "whatsapp-bot-workflow-id"
+      }
+    }
+  }
+}

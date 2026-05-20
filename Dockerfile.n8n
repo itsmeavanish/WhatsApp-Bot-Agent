@@ -1,0 +1,6 @@
+# n8n with FFmpeg for WhatsApp voice conversion
+FROM n8nio/n8n:latest
+USER root
+RUN apk add --no-cache ffmpeg
+USER node
+# Scripts are mounted at /home/node/scripts

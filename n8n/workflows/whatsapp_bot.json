@@ -1,0 +1,729 @@
+{
+  "name": "Avotangi WhatsApp Bot",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "twilio-incoming",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "baffeb05-2847-47ef-a7ac-1740b2be905d",
+      "name": "WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "REDACTED"
+    },
+    {
+      "parameters": {
+        "jsCode": "const parseMaybeJson = (v) => {\n  if (typeof v !== 'string') return v;\n  try {\n    return JSON.parse(v);\n  } catch {\n    return v;\n  }\n};\n\nconst root = parseMaybeJson($input.item.json.body ?? $input.item.json ?? {});\nconst body = (root && typeof root === 'object') ? root : {};\n\nconst metaValue = body.entry?.[0]?.changes?.[0]?.value || {};\nconst metaMsg = metaValue.messages?.[0] || body.messages?.[0] || null;\n\nconst rawPhone = (\n  metaMsg?.from ||\n  body.message?.from ||\n  body.From ||\n  body.from ||\n  body.waId ||\n  body.WaId ||\n  ''\n).toString().trim();\n\nconst normalizePhone = (value) => {\n  if (!value) return '';\n  const withoutPrefix = value.replace(/^whatsapp:/i, '').trim();\n  const hasPlus = withoutPrefix.startsWith('+');\n  const digits = withoutPrefix.replace(/\\D/g, '');\n  if (!digits) return '';\n  return ((hasPlus ? '+' : '') + digits).slice(0, 20);\n};\n\nconst textFromMeta =\n  metaMsg?.text?.body ||\n  metaMsg?.button?.text ||\n  metaMsg?.interactive?.button_reply?.title ||\n  metaMsg?.interactive?.list_reply?.title ||\n  metaMsg?.interactive?.list_reply?.description ||\n  metaMsg?.caption ||\n  '';\n\nconst textFromTwilioLike =\n  body.Body ||\n  body.body ||\n  body.message?.body?.text ||\n  '';\n\nconst text = (textFromMeta || textFromTwilioLike || '').toString().replace(/\\s+/g, ' ').trim();\nconst numMedia = parseInt(body.NumMedia || '0', 10);\nconst twilioMediaUrl = (body.MediaUrl0 || '').toString().trim();\nconst twilioMediaType = (body.MediaContentType0 || '').toString().toLowerCase();\n\nconst twilioDetectedType = numMedia > 0\n  ? (twilioMediaType.startsWith('image/') ? 'image'\n     : twilioMediaType.startsWith('audio/') ? 'audio'\n     : twilioMediaType.startsWith('video/') ? 'video'\n     : 'document')\n  : (text ? 'text' : 'unknown');\nconst type = (metaMsg?.type || body.type || twilioDetectedType).toString();\n\nconst twilioMedia = (numMedia > 0 && twilioMediaUrl)\n  ? {\n      url: twilioMediaUrl,\n      kind: twilioDetectedType,\n      content_type: twilioMediaType\n    }\n  : {};\n\nconst media = metaMsg?.image\n  ? { id: metaMsg.image.id, kind: 'image' }\n  : metaMsg?.audio\n    ? { id: metaMsg.audio.id, kind: 'audio' }\n    : metaMsg?.document\n      ? { id: metaMsg.document.id, kind: 'document' }\n      : metaMsg?.video\n        ? { id: metaMsg.video.id, kind: 'video' }\n        : twilioMedia;\n\nconst normalized = {\n  data: {\n    channel: metaMsg ? 'meta' : 'twilio-like',\n    type,\n    media,\n    message_id: metaMsg?.id || body.MessageSid || ''\n  },\n  message: {\n    from: normalizePhone(rawPhone),\n    body: { text }\n  },\n  should_reply: Boolean(normalizePhone(rawPhone) && (text || media.id || media.url)),\n  raw: body\n};\n\nreturn [{ json: normalized }];"
+      },
+      "id": "8365fcce-90a0-4211-93a0-ac73ef2a5058",
+      "name": "Normalize Meta Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        224,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.should_reply }}",
+              "value2": "={{ true }}"
+            }
+          ]
+        }
+      },
+      "id": "484887e8-75de-40cb-b854-0684cc2f862a",
+      "name": "Has User Message",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT COALESCE(context, '{}'::jsonb) AS context, COALESCE(message_history, '[]'::jsonb) AS message_history, COALESCE(preferences, '{}'::jsonb) AS preferences FROM user_sessions WHERE phone_number = $1 AND expires_at > NOW() LIMIT 1",
+        "options": {
+          "queryReplacement": "={{ $('Normalize Meta Payload').item.json.message.from }}"
+        }
+      },
+      "id": "4821ba97-c845-40ae-ab65-fbbe7a66a342",
+      "name": "Get Session Context",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        968,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": "REMOVED_CREDENTIALS"
+    },
+    {
+      "parameters": {
+        "jsCode": "const normalizeNode = $('Normalize Meta Payload').item.json || {};\n\n// Detect processed media text from image analysis or audio transcription\nlet processedMediaText = '';\ntry { processedMediaText = $('Format Image Analysis').item.json?.processed_text || ''; } catch (e) {}\ntry { if (!processedMediaText) processedMediaText = $('Format Transcription').item.json?.processed_text || ''; } catch (e) {}\n\nconst rawUserText = processedMediaText || (normalizeNode.message?.body?.text || '').toString();\nconst userText = rawUserText.replace(/\\s+/g, ' ').trim();\nconst phone = (normalizeNode.message?.from || '').toString().trim();\n\nconst parseJsonLike = (value, fallback) => {\n  if (value == null) return fallback;\n  if (typeof value === 'object') return value;\n  if (typeof value === 'string') {\n    try {\n      const parsed = JSON.parse(value);\n      return parsed ?? fallback;\n    } catch {\n      return fallback;\n    }\n  }\n  return fallback;\n};\n\nconst sessionRow = $('Get Session Context').item.json || {};\nconst context = parseJsonLike(sessionRow.context, {});\nconst preferences = parseJsonLike(sessionRow.preferences, {});\nconst historyRaw = parseJsonLike(sessionRow.message_history, []);\nconst history = Array.isArray(historyRaw) ? historyRaw : [];\n\nconst recentMessages = history\n  .filter((m) => m && typeof m === 'object')\n  .slice(-12)\n  .map((m) => ({\n    role: (m.role || 'user').toString(),\n    content: (m.content || '').toString(),\n    timestamp: m.timestamp || null\n  }));\n\nconst lowerText = userText.toLowerCase();\n\nconst budgetRegex = /(?:under|below|less than|upto|up to|max|budget)\\s*(?:rs\\.?|inr)?\\s*([0-9]{3,7}(?:,[0-9]{2,3})?)/i;\nconst budgetMatch = userText.match(budgetRegex);\nconst budgetFromText = budgetMatch ? Number(String(budgetMatch[1]).replace(/,/g, '')) : null;\nconst contextBudget = Number(context.budget_max);\nconst budgetMax = Number.isFinite(budgetFromText) ? budgetFromText : (Number.isFinite(contextBudget) ? contextBudget : null);\n\nconst occasionKeywords = ['wedding', 'party', 'office', 'casual', 'festival', 'travel', 'gym', 'formal', 'ethnic', 'college'];\nconst typeKeywords = ['boots', 'sneakers', 'loafers', 'heels', 'sandals', 'flats', 'shoes'];\nconst styleKeywords = ['modern', 'classic', 'heritage', 'urban', 'refined', 'sporty', 'minimal'];\nconst colorKeywords = ['black', 'brown', 'tan', 'white', 'navy', 'beige', 'burgundy', 'olive', 'grey', 'gray', 'rose'];\n\nconst occasion = occasionKeywords.find((k) => lowerText.includes(k)) || (context.occasion || '');\nconst productType = typeKeywords.find((k) => lowerText.includes(k)) || (context.product_type || '');\nconst stylePreference = styleKeywords.find((k) => lowerText.includes(k)) || (context.style_preference || '');\nconst colorPreference = colorKeywords.find((k) => lowerText.includes(k)) || (context.color_preference || preferences.color || '');\n\nconst searchKeywords = Array.from(new Set(\n  lowerText\n    .replace(/[^a-z0-9\\s]/g, ' ')\n    .split(/\\s+/)\n    .filter((w) => w.length >= 3 && !['want', 'need', 'with', 'for', 'from', 'that', 'this', 'please', 'show', 'give'].includes(w))\n)).slice(0, 12);\n\nconst recentConversation = recentMessages\n  .slice(-8)\n  .map((m) => `${m.role}: ${(m.content || '').slice(0, 240)}`)\n  .join('\\n');\n\nconst retrievalText = [\n  `Current user request: ${userText || 'Need footwear recommendation'}`,\n  productType ? `Requested product type: ${productType}` : '',\n  stylePreference ? `Style preference: ${stylePreference}` : '',\n  colorPreference ? `Color preference: ${colorPreference}` : '',\n  occasion ? `Occasion: ${occasion}` : '',\n  budgetMax ? `Budget max: ${budgetMax}` : '',\n  searchKeywords.length ? `Search keywords: ${searchKeywords.join(', ')}` : '',\n  recentConversation ? `Recent chat context:\\n${recentConversation}` : ''\n].filter(Boolean).join('\\n\\n');\n\nreturn [{\n  json: {\n    phone,\n    user_text: userText,\n    context,\n    preferences,\n    history,\n    recent_messages: recentMessages,\n    budget_max: budgetMax,\n    occasion,\n    product_type: productType || 'shoes',\n    style_preference: stylePreference,\n    color_preference: colorPreference,\n    search_keywords: searchKeywords,\n    retrieval_text:retrievalText\n  }\n}];"
+      },
+      "id": "3aeb02b8-84ec-4444-9202-670eea0bf551",
+      "name": "Build Contextual Retrieval Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1208,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.OLLAMA_BASE_URL || 'http://ollama:11434' }}/api/embeddings",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: ($env.OLLAMA_EMBED_MODEL || 'nomic-embed-text'), prompt: $json.retrieval_text }) }}",
+        "options": {}
+      },
+      "id": "66e0888b-506f-4ade-880f-707a13ab6f70",
+      "name": "Create Context Embedding (Ollama)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        1464,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawResponse = $input.item.json;\n\n// Handle both legacy /api/embeddings response ({ embedding: [...] })\n// and newer /api/embed response ({ embeddings: [[...]] })\nconst embedding =\n  (Array.isArray(rawResponse.embedding) && rawResponse.embedding.length > 0\n    ? rawResponse.embedding\n    : null) ||\n  (Array.isArray(rawResponse.embeddings) && Array.isArray(rawResponse.embeddings[0]) && rawResponse.embeddings[0].length > 0\n    ? rawResponse.embeddings[0]\n    : null) ||\n  [];\n\nif (!Array.isArray(embedding) || embedding.length === 0) {\n  const preview = JSON.stringify(rawResponse).slice(0, 500);\n  throw new Error(`Embedding generation failed or returned empty vector. Ollama response: ${preview}`);\n}\n\nconst expectedDim = Number($env.OLLAMA_EMBED_DIM || 768);\nif (Number.isFinite(expectedDim) && embedding.length !== expectedDim) {\n  throw new Error(`Embedding dimension mismatch: got ${embedding.length}, expected ${expectedDim}.`);\n}\n\nconst queryData = $('Build Contextual Retrieval Query').item.json;\n\nreturn [{\n  json: {\n    embedding,\n    embedding_string: '[' + embedding.join(',') + ']',\n    user_text: queryData.user_text || '',\n    product_type: queryData.product_type || '',\n    budget_max: queryData.budget_max || '',\n    occasion: queryData.occasion || ''\n  }\n}];"
+      },
+      "id": "81d0341d-388b-4e93-bc75-36d2f3539219",
+      "name": "Format Embedding For PGVector",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1688,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=WITH input AS ( SELECT ($1::text)::vector(768) AS qvec, lower(coalesce($2, '')) AS requested_type, nullif($3, '')::numeric AS budget_max, lower(coalesce($4, '')) AS user_text, lower(coalesce($5, '')) AS occasion ), tokens AS ( SELECT ARRAY( SELECT t FROM regexp_split_to_table((SELECT user_text FROM input), '\\s+') t WHERE length(t) >= 3 ) AS arr ), ranked AS ( SELECT c.product_id, c.chunk_index, c.chunk_text, p.product_name, p.description, p.product_type, p.price, p.color, p.wellness_features, p.metadata, 1 - (c.embedding <=> (SELECT qvec FROM input)) AS vector_score, ( CASE WHEN (SELECT requested_type FROM input) <> '' AND lower(coalesce(p.product_type, '')) = (SELECT requested_type FROM input) THEN 0.20 ELSE 0 END + CASE WHEN (SELECT budget_max FROM input) IS NOT NULL AND p.price <= (SELECT budget_max FROM input) THEN 0.15 ELSE 0 END + CASE WHEN (SELECT occasion FROM input) <> '' AND lower(coalesce(p.metadata->>'occasion', '')) = (SELECT occasion FROM input) THEN 0.12 ELSE 0 END + COALESCE(( SELECT LEAST(0.20, COUNT(*) * 0.04)::numeric FROM unnest((SELECT arr FROM tokens)) tk WHERE lower(coalesce(p.product_name, '')) LIKE '%' || tk || '%' OR lower(coalesce(c.chunk_text, '')) LIKE '%' || tk || '%' ), 0) ) AS lexical_boost FROM catalog_chunks c JOIN avotangi_catalog p ON p.product_id = c.product_id WHERE c.embedding IS NOT NULL AND p.available = true AND ( (SELECT requested_type FROM input) = '' OR lower(coalesce(p.product_type, '')) = (SELECT requested_type FROM input) ) AND ( (SELECT budget_max FROM input) IS NULL OR p.price <= (SELECT budget_max FROM input) * 1.15 ) ORDER BY c.embedding <=> (SELECT qvec FROM input) LIMIT 80 ), best AS ( SELECT DISTINCT ON (product_id) product_id, chunk_index, chunk_text, product_name, description, product_type, price, color, wellness_features, metadata, vector_score, lexical_boost, (vector_score + lexical_boost) AS score FROM ranked ORDER BY product_id, (vector_score + lexical_boost) DESC ) SELECT b.product_id, b.product_name, b.description, b.product_type, b.price, b.color, b.wellness_features, b.metadata, b.chunk_index, b.chunk_text, b.vector_score AS similarity, b.lexical_boost, b.score, (SELECT pi.image_url FROM product_images pi WHERE pi.product_id = b.product_id AND pi.image_type = 'main' ORDER BY pi.display_order LIMIT 1) AS main_image_url, (SELECT string_agg(ps.size_label, ', ' ORDER BY ps.size_label::int) FROM product_sizes ps WHERE ps.product_id = b.product_id AND ps.size_system = 'UK' AND ps.in_stock = true) AS available_uk_sizes, (SELECT st.tip_text FROM styling_tips st WHERE st.product_id = b.product_id LIMIT 1) AS styling_tip, (SELECT c.name FROM product_collections pc JOIN collections c ON c.collection_id = pc.collection_id WHERE pc.product_id = b.product_id AND c.active = true LIMIT 1) AS collection_name FROM best b ORDER BY b.score DESC LIMIT 8",
+        "options": {
+          "queryReplacement": "={{$json.embedding_string}},{{$json.product_type || ''}},{{$json.budget_max || ''}},{{$json.user_text || ''}},{{$json.occasion || ''}}"
+        }
+      },
+      "id": "403e07ce-408b-446f-9f4b-9b95f60d0450",
+      "name": "Vector Search (Catalog RAG)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        1928,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": "REMOVED_CREDENTIALS"
+    },
+    {
+      "parameters": {
+        "jsCode": "const queryData = $('Build Contextual Retrieval Query').item.json;\nconst retrievedProducts = $input.all().map((i) => i.json).filter((row) => row && row.product_id);\n\nconst compactHistory = (queryData.recent_messages || []).slice(-6).map((m) => ({\n  role: m.role || 'user',\n  content: (m.content || '').slice(0, 220)\n}));\n\nconst compactProducts = retrievedProducts.slice(0, 8).map((p) => ({\n  product_id: p.product_id,\n  product_name: p.product_name,\n  product_type: p.product_type,\n  price: p.price,\n  color: p.color,\n  wellness_features: p.wellness_features,\n  main_image_url: p.main_image_url || '',\n  available_uk_sizes: p.available_uk_sizes || '',\n  styling_tip: p.styling_tip || '',\n  collection: p.collection_name || '',\n  score: p.score\n}));\n\nconst userPrompt = [\n  `User request: ${queryData.user_text || 'Need footwear recommendation'}`,\n  queryData.product_type ? `Product type: ${queryData.product_type}` : '',\n  queryData.style_preference ? `Style preference: ${queryData.style_preference}` : '',\n  queryData.color_preference ? `Color preference: ${queryData.color_preference}` : '',\n  queryData.budget_max ? `Budget limit: ${queryData.budget_max}` : '',\n  queryData.occasion ? `Occasion: ${queryData.occasion}` : '',\n  queryData.search_keywords?.length ? `Keywords: ${queryData.search_keywords.join(', ')}` : '',\n  `Recent conversation: ${JSON.stringify(compactHistory)}`,\n  `Catalog candidates: ${JSON.stringify(compactProducts)}`,\n  'Task: You are a personal stylist for Avotangi luxury footwear. Recommend 2-4 best matching products from catalog candidates only. For each recommendation: mention one reason tied to user intent, include available UK sizes, and reference the image URL so the customer can view it. If the user asked about sizing, provide size guidance from the candidate data. Keep response under 700 characters. If candidates are weak, ask one concise clarifying question about style, occasion, or size.'\n].filter(Boolean).join('\\n\\n');\n\nconst messages = [\n  {\n    role: 'system',\n    content: 'You are Avotangi\\'s elite personal styling consultant on WhatsApp. You represent a handmade luxury footwear brand. Be warm, concise, and sales-helpful. Use memory plus retrieved catalog candidates. Never invent products not in candidates. When recommending, mention available sizes, styling tips, and care highlights. Reference product image URLs so customers can preview. Maintain a premium, consultative tone \u2014 you are a personal stylist, not a chatbot.'\n  },\n  {\n    role: 'user',\n    content: userPrompt\n  }\n];\n\nreturn [{\n  json: {\n    phone: queryData.phone,\n    user_text: queryData.user_text,\n    budget_max: queryData.budget_max,\n    occasion: queryData.occasion,\n    product_type: queryData.product_type,\n    style_preference: queryData.style_preference,\n    color_preference: queryData.color_preference,\n    search_keywords: queryData.search_keywords || [],\n    context: queryData.context || {},\n    preferences: queryData.preferences || {},\n    history: queryData.history || [],\n    retrieved_products: retrievedProducts,\n    messages\n  }\n}];"
+      },
+      "id": "b45e6abe-1e10-48f9-8f2a-083e2f65dae0",
+      "name": "Build LLM Prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2136,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer REDACTED_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: ($env.GROQ_MODEL || 'llama-3.3-70b-versatile'), temperature: 0.4, messages: $json.messages }) }}",
+        "options": {}
+      },
+      "id": "fde674fa-e325-4bac-ac72-287d4db20881",
+      "name": "Generate Response (Groq)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        2360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const llmInput = $('Build LLM Prompt').item.json;\nconst aiTextRaw = $input.item.json.choices?.[0]?.message?.content || 'I can help with Avotangi footwear recommendations. Could you share your preferred style and budget?';\nconst aiText = aiTextRaw.toString().replace(/\\s+/g, ' ').trim();\n\nconst phone = (llmInput.phone || '').toString().trim().slice(0, 20);\nif (!phone) {\n  throw new Error('Missing sender phone in normalized payload. Cannot persist session without phone_number.');\n}\n\nconst now = new Date().toISOString();\nconst previousHistory = Array.isArray(llmInput.history) ? llmInput.history.filter((m) => m && typeof m === 'object') : [];\nconst boundedHistory = previousHistory.slice(-14);\n\nconst userText = (llmInput.user_text || '').toString().trim() || '[non-text message]';\nconst updatedHistory = [\n  ...boundedHistory,\n  { role: 'user', content: userText, timestamp: now },\n  { role: 'assistant', content: aiText, timestamp: now }\n].slice(-16);\n\nconst previousContext = llmInput.context || {};\nconst previousPreferences = llmInput.preferences || {};\n\nconst nextContext = {\n  ...previousContext,\n  budget_max: llmInput.budget_max || previousContext.budget_max || null,\n  occasion: llmInput.occasion || previousContext.occasion || '',\n  product_type: llmInput.product_type || previousContext.product_type || '',\n  style_preference: llmInput.style_preference || previousContext.style_preference || '',\n  color_preference: llmInput.color_preference || previousContext.color_preference || previousPreferences.color || '',\n  last_user_text: userText,\n  last_ai_text: aiText,\n  last_retrieved_product_ids: (llmInput.retrieved_products || []).map((p) => p.product_id).filter(Boolean).slice(0, 8),\n  last_keywords: Array.isArray(llmInput.search_keywords) ? llmInput.search_keywords.slice(0, 12) : [],\n  last_interaction_at: now,\n  last_media_type: (function() {\n    try { return $('Format Image Analysis').item.json?.media_type || ''; } catch(e) {}\n    try { return $('Format Transcription').item.json?.media_type || ''; } catch(e) {}\n    return 'text';\n  })()\n};\n\nreturn [{\n  json: {\n    phone,\n    ai_text: aiText,\n    context_json: JSON.stringify(nextContext),\n    history_json: JSON.stringify(updatedHistory)\n  }\n}];"
+      },
+      "id": "b85eafbd-aab4-49b0-9faa-af0246d5882e",
+      "name": "Prepare Session Update",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2584,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO user_sessions (phone_number, context, message_history, updated_at, expires_at) VALUES ($1, $2::jsonb, $3::jsonb, NOW(), NOW() + INTERVAL '24 hours') ON CONFLICT (phone_number) DO UPDATE SET context = $2::jsonb, message_history = $3::jsonb, updated_at = NOW(), expires_at = NOW() + INTERVAL '24 hours'",
+        "options": {
+          "queryReplacement": "={{$json.phone}},{{$json.context_json}},{{$json.history_json}}"
+        }
+      },
+      "id": "90c7726c-93a4-491a-b53d-d27f0a08c851",
+      "name": "Update Session",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [
+        2808,
+        0
+      ],
+      "credentials": "REMOVED_CREDENTIALS"
+    },
+    {
+      "parameters": {
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        3256,
+        336
+      ],
+      "id": "57bf2a41-d0ec-453a-8274-2c61d0c2352a",
+      "name": "Respond to Webhook"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/REDACTED_TWILIO_ACCOUNT_SID/Messages.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "contentType": "form-urlencoded",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "whatsapp:REDACTED_PHONE"
+            },
+            {
+              "name": "From",
+              "value": "whatsapp:REDACTED_PHONE"
+            },
+            {
+              "name": "Body",
+              "value": "={{$node[\"Prepare Session Update\"].json.ai_text}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        3032,
+        0
+      ],
+      "id": "23c83609-819a-4ea0-8b66-95a162805be2",
+      "name": "HTTP Request",
+      "credentials": "REMOVED_CREDENTIALS"
+    },
+    {
+      "parameters": {
+        "dataType": "string",
+        "value1": "={{ $json.data.type }}",
+        "rules": {
+          "rules": [
+            {
+              "value2": "image"
+            },
+            {
+              "value2": "audio"
+            },
+            {
+              "value2": "text"
+            }
+          ]
+        },
+        "fallbackOutput": "extra"
+      },
+      "id": "5cda8b87-fab4-4484-9901-d55e6ac25384",
+      "name": "Route by Message Type",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 2,
+      "position": [
+        450,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalize Meta Payload').item.json.data.media.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "78896946-029a-4530-a52e-fcab74d3e029",
+      "name": "Download Twilio Image",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        580,
+        -300
+      ],
+      "credentials": "REMOVED_CREDENTIALS"
+    },
+    {
+      "parameters": {
+        "jsCode": "const binaryData = $input.item.binary?.data;\nif (!binaryData || !binaryData.data) {\n  throw new Error('No image binary data received. Check Twilio media URL and credentials.');\n}\n\nconst base64Content = binaryData.data;\nconst mimeType = binaryData.mimeType || 'image/jpeg';\nconst dataUri = 'data:' + mimeType + ';base64,' + base64Content;\n\nconst visionPrompt = [\n  'You are an expert fashion stylist for Avotangi, a luxury handmade footwear brand.',\n  'A customer sent this outfit photo via WhatsApp seeking footwear advice.',\n  'Analyze the photo and describe:',\n  '1) Overall style and aesthetic of the outfit',\n  '2) Dominant colors visible',\n  '3) Likely occasion (casual, office, wedding, party, festival, travel)',\n  '4) What footwear type (boots, heels, loafers, sneakers, sandals, flats) and color would complement this outfit',\n  'Be specific and concise in under 150 words.'\n].join(' ');\n\nconst requestBody = {\n  model: ($env.GROQ_VISION_MODEL || 'meta-llama/llama-4-scout-17b-16e-instruct'),\n  messages: [{\n    role: 'user',\n    content: [\n      { type: 'text', text: visionPrompt },\n      { type: 'image_url', image_url: { url: dataUri } }\n    ]\n  }],\n  max_tokens: 350,\n  temperature: 0.3\n};\n\nreturn [{\n  json: {\n    vision_request_body: JSON.stringify(requestBody),\n    mime_type: mimeType\n  }\n}];"
+      },
+      "id": "ef916465-01e6-4103-bd42-bb706eb166a7",
+      "name": "Encode Image & Build Vision Request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        720,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer REDACTED_API_KEY"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json.vision_request_body }}",
+        "options": {}
+      },
+      "id": "f5044369-8f29-413d-b2d2-93752f22bc20",
+      "name": "Analyze Outfit (Vision)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        870,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const visionResponse = $input.item.json;\nconst analysisText = (visionResponse?.choices?.[0]?.message?.content || '').toString().trim();\n\nif (!analysisText) {\n  throw new Error('Vision model returned empty analysis. Check GROQ_API_KEY and model availability.');\n}\n\nconst normalizeData = $('Normalize Meta Payload').item.json;\nconst originalCaption = (normalizeData.message?.body?.text || '').toString().trim();\n\nconst processedText = [\n  originalCaption ? 'Customer message: ' + originalCaption : '',\n  'Outfit photo analysis: ' + analysisText,\n  'Please recommend Avotangi footwear that would complement this outfit.'\n].filter(Boolean).join('. ');\n\nreturn [{\n  json: {\n    processed_text: processedText,\n    media_type: 'image',\n    vision_analysis: analysisText\n  }\n}];"
+      },
+      "id": "603cb18b-1117-45e1-8d28-faREDACTED_PHONE",
+      "name": "Format Image Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        990,
+        -300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Normalize Meta Payload').item.json.data.media.url }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "b9f821a5-5af4-4304-9ffd-e8977b37d07c",
+      "name": "Download Twilio Audio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        580,
+        300
+      ],
+      "credentials": "REMOVED_CREDENTIALS"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.groq.com/openai/v1/audio/transcriptions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer REDACTED_API_KEY"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "={{ $env.GROQ_WHISPER_MODEL || 'whisper-large-v3' }}"
+            },
+            {
+              "name": "file",
+              "parameterType": "formBinaryData",
+              "inputDataFieldName": "data"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c5a0d78d-c73f-4431-836b-e71e5cc9e40e",
+      "name": "Transcribe Audio (Whisper)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        750,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const whisperResponse = $input.item.json;\nconst transcribedText = (whisperResponse?.text || '').toString().trim();\n\nif (!transcribedText) {\n  throw new Error('Whisper returned empty transcription. Audio may be corrupted or unsupported format.');\n}\n\nreturn [{\n  json: {\n    processed_text: transcribedText,\n    media_type: 'audio'\n  }\n}];"
+      },
+      "id": "999a506f-dcd7-467f-bf87-2e7191c0f7f9",
+      "name": "Format Transcription",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        920,
+        300
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Meta Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Meta Payload": {
+      "main": [
+        [
+          {
+            "node": "Has User Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has User Message": {
+      "main": [
+        [
+          {
+            "node": "Route by Message Type",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Session Context": {
+      "main": [
+        [
+          {
+            "node": "Build Contextual Retrieval Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Contextual Retrieval Query": {
+      "main": [
+        [
+          {
+            "node": "Create Context Embedding (Ollama)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Context Embedding (Ollama)": {
+      "main": [
+        [
+          {
+            "node": "Format Embedding For PGVector",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Embedding For PGVector": {
+      "main": [
+        [
+          {
+            "node": "Vector Search (Catalog RAG)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Vector Search (Catalog RAG)": {
+      "main": [
+        [
+          {
+            "node": "Build LLM Prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build LLM Prompt": {
+      "main": [
+        [
+          {
+            "node": "Generate Response (Groq)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate Response (Groq)": {
+      "main": [
+        [
+          {
+            "node": "Prepare Session Update",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Session Update": {
+      "main": [
+        [
+          {
+            "node": "Update Session",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Update Session": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route by Message Type": {
+      "main": [
+        [
+          {
+            "node": "Download Twilio Image",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Download Twilio Audio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Session Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Get Session Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Twilio Image": {
+      "main": [
+        [
+          {
+            "node": "Encode Image & Build Vision Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Encode Image & Build Vision Request": {
+      "main": [
+        [
+          {
+            "node": "Analyze Outfit (Vision)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Outfit (Vision)": {
+      "main": [
+        [
+          {
+            "node": "Format Image Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Image Analysis": {
+      "main": [
+        [
+          {
+            "node": "Get Session Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Twilio Audio": {
+      "main": [
+        [
+          {
+            "node": "Transcribe Audio (Whisper)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcribe Audio (Whisper)": {
+      "main": [
+        [
+          {
+            "node": "Format Transcription",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Transcription": {
+      "main": [
+        [
+          {
+            "node": "Get Session Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "3f31c33a-7664-456c-b126-1798d5bcd2f5",
+  "meta": {
+    "instanceId": "REDACTED"
+  },
+  "id": "E6nqvX3p5RBH1naA",
+  "tags": []
+}

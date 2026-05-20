@@ -1,0 +1,29 @@
+{
+  "name": "Secure Media Download",
+  "type": "n8n-nodes-base.httpRequest",
+  "typeVersion": 4.1,
+  "position": [650, 200],
+  "parameters": {
+    "url": "=https://graph.facebook.com/v18.0/{{ $json.data.media.id }}",
+    "authentication": "genericCredentialType",
+    "genericAuthType": "httpHeaderAuth",
+    "sendHeaders": true,
+    "headerParameters": {
+      "parameters": [
+        {
+          "name": "Authorization",
+          "value": "=Bearer {{ $env.META_WHATSAPP_TOKEN }}"
+        }
+      ]
+    },
+    "options": {
+      "response": {
+        "response": {
+          "responseFormat": "file"
+        }
+      }
+    }
+  },
+  "credentials": {},
+  "notes": "Downloads media from Meta API using media ID and Bearer token. Outputs binary data for AI vision processing."
+}
